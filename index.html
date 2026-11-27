@@ -84,7 +84,27 @@ async function importData(input){let file=input.files?.[0];if(!file)return;try{l
 function resetData(){alert('تم تعطيل المسح الشامل لحماية بيانات التطبيق. احذف العناصر المطلوبة بشكل منفصل.')}
 function setCloud(t){const e=$('#cloudState');if(e)e.textContent=t}
 function friendlyError(e){const c=e?.code||'';return ({'permission-denied':'قواعد Firestore لا تسمح بهذه العملية أو حسابك ليس مديرًا.','auth/invalid-credential':'البريد الإلكتروني أو كلمة المرور غير صحيحين.','auth/too-many-requests':'محاولات كثيرة؛ انتظر قليلًا ثم أعد المحاولة.','unavailable':'تعذر الوصول إلى Firebase؛ تحقق من الإنترنت.'}[c]||e?.message||'خطأ غير معروف')}
-async function loadCloudData(){if(!adminReady)return;setCloud('جاري تحميل البيانات…');try{const [p,a,s]=await Promise.all(['places','announcements','slides'].map(c=>fs.collection(c).get()));db.places=p.docs.map(d=>toPlace({...d.data(),id:d.id}));db.announcements=a.docs.map(d=>toAnn(d.id,d.data()));db.slides=s.docs.map(d=>toSlide(d.id,d.data()));setCloud('متصل · '+(db.places.length+db.announcements.length+db.slides.length)+' سجل');render()}catch(e){setCloud('تعذر الاتصال');alert('فشل تحميل البيانات: '+friendlyError(e))}}
+const _dv=v=>{if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v)return v.doubleValue;if('timestampValue'in v){const t=Date.parse(v.timestampValue);return{toMillis:()=>t,toDate:()=>new Date(t)}}if('arrayValue'in v)return(v.arrayValue.values||[]).map(_dv);if('mapValue'in v)return _dec(v.mapValue.fields||{});return null};
+const _dec=f=>Object.fromEntries(Object.entries(f).map(([k,v])=>[k,_dv(v)]));
+async function restList(c){
+  const tk=await currentUser.getIdToken();
+  const r=await fetch('https://firestore.googleapis.com/v1/projects/'+firebaseConfig.projectId+'/databases/(default)/documents:runQuery',{method:'POST',headers:{'Authorization':'Bearer '+tk,'Content-Type':'application/json'},body:JSON.stringify({structuredQuery:{from:[{collectionId:c}]}})});
+  const j=await r.json().catch(()=>null);
+  if(!r.ok)throw{code:r.status===403?'permission-denied':'http-'+r.status,message:(j&&j[0]&&j[0].error&&j[0].error.message)||(j&&j.error&&j.error.message)||''};
+  return j.filter(x=>x.document).map(x=>({..._dec(x.document.fields||{}),id:x.document.name.split('/').pop()}));
+}
+async function sdkList(c){const q=await fs.collection(c).get();return q.docs.map(d=>({...d.data(),id:d.id}))}
+async function listCol(c){try{return await restList(c)}catch(e1){try{return await sdkList(c)}catch(e2){throw e1.code?e1:e2}}}
+async function loadCloudData(){
+  if(!adminReady)return;setCloud('جاري تحميل البيانات…');
+  try{
+    const p=await listCol('places');
+    const a=await listCol('announcements').catch(()=>[]);
+    const s=await listCol('slides').catch(()=>[]);
+    db.places=p.map(toPlace);db.announcements=a.map(x=>toAnn(x.id,x));db.slides=s.map(x=>toSlide(x.id,x));
+    setCloud('متصل · '+(db.places.length+db.announcements.length+db.slides.length)+' سجل');render();
+  }catch(e){setCloud('تعذر تحميل البيانات ['+(e&&e.code||'?')+']');alert('فشل تحميل المنشآت: '+friendlyError(e)+(e&&e.code?'\nالكود: '+e.code:''))}
+}
 async function verifyAdmin(user){
   /* الصلاحية الحقيقية تحددها قواعد Firestore (مثل admin-3.html). هذا الفحص للتسهيل فقط:
      نمنع فقط إذا وُجد مستند admins/{uid} وفيه active=false. أي خطأ/عدم وجود مستند لا يمنع الدخول،
@@ -96,6 +116,6 @@ async function verifyAdmin(user){
   }catch(e){console.warn('admins check skipped:',e&&e.code||e)}
   return true}
 async function signOutAdmin(){await auth.signOut()}
-async function boot(){try{fbApp=firebase.initializeApp(firebaseConfig);auth=firebase.auth();fs=firebase.firestore();try{fs.settings({experimentalForceLongPolling:true,useFetchStreams:false})}catch(_){};auth.onAuthStateChanged(async user=>{currentUser=user;adminReady=false;$('#adminApp').style.display='none';$('#authGate').style.display='flex';if(!user){$('#loginError').textContent='';return}try{const ok=await verifyAdmin(user);if(!ok){$('#loginError').textContent='الحساب غير مضاف كمدير. أنشئ في Firestore: collection اسمها admins، Document ID = '+user.uid+' وبداخله حقل active=true';await auth.signOut();return}adminReady=true;$('#authGate').style.display='none';$('#adminApp').style.display='block';setCloud('تم التحقق من المدير');await loadCloudData()}catch(e){$('#loginError').textContent='تعذر التحقق من صلاحية المدير ['+(e&&e.code||'?')+']: '+friendlyError(e);await auth.signOut()}});$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const b=$('#loginBtn');b.disabled=true;b.textContent='جارٍ تسجيل الدخول…';$('#loginError').textContent='';try{await auth.signInWithEmailAndPassword($('#loginEmail').value.trim(),$('#loginPassword').value)}catch(err){$('#loginError').textContent=friendlyError(err)}finally{b.disabled=false;b.textContent='تسجيل الدخول'}})}catch(e){$('#loginError').textContent='تعذر تشغيل Firebase: '+friendlyError(e)}}
+async function boot(){try{fbApp=firebase.initializeApp(firebaseConfig);auth=firebase.auth();try{await auth.setPersistence(firebase.auth.Auth.Persistence.NONE)}catch(_){};fs=firebase.firestore();try{fs.settings({experimentalForceLongPolling:true,useFetchStreams:false})}catch(_){};auth.onAuthStateChanged(async user=>{currentUser=user;adminReady=false;$('#adminApp').style.display='none';$('#authGate').style.display='flex';if(!user){$('#loginError').textContent='';return}try{const ok=await verifyAdmin(user);if(!ok){$('#loginError').textContent='الحساب غير مضاف كمدير. أنشئ في Firestore: collection اسمها admins، Document ID = '+user.uid+' وبداخله حقل active=true';await auth.signOut();return}adminReady=true;$('#authGate').style.display='none';$('#adminApp').style.display='block';setCloud('تم التحقق من المدير');await loadCloudData()}catch(e){$('#loginError').textContent='تعذر التحقق من صلاحية المدير ['+(e&&e.code||'?')+']: '+friendlyError(e);await auth.signOut()}});$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const b=$('#loginBtn');b.disabled=true;b.textContent='جارٍ تسجيل الدخول…';$('#loginError').textContent='';try{await Promise.race([auth.signInWithEmailAndPassword($('#loginEmail').value.trim(),$('#loginPassword').value),new Promise((_,rej)=>setTimeout(()=>rej({code:'timeout',message:(location.protocol==='http:'||location.protocol==='https:')?'انتهت مهلة الاتصال. تأكد من الإنترنت وأعد المحاولة.':'الصفحة مفتوحة كملف محلي ('+location.protocol+'). افتحها من الرابط: https://tamersayed-lgtm.github.io/Khadamat/'}),15000))])}catch(err){$('#loginError').textContent=friendlyError(err)}finally{b.disabled=false;b.textContent='تسجيل الدخول'}})}catch(e){$('#loginError').textContent='تعذر تشغيل Firebase: '+friendlyError(e)}}
 render();boot();
 </script></body></html>
